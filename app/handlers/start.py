@@ -1,6 +1,9 @@
 from aiogram import Router
 from aiogram.types import Message
 from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+
+from app.state import SettingsTrainingPlan as STP
 
 import app.keyboards as kb
 import app.database.requests as rq
@@ -10,7 +13,7 @@ router = Router()
 
 # Хендлер проверки пользователя в БД при старте и стартовое сообщение
 @router.message(CommandStart())
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext):
     # Проверка на нового пользователя
     user = await rq.get_user(message.from_user.id)
        
@@ -37,7 +40,11 @@ async def cmd_start(message: Message):
     days_empty = await rq.get_days_without_exercises(user.id)
 
     if days_empty:
-        kb_empty_days = kb.get_days_selection_buttons(days_empty)
+        # Готовим состояние, чтобы после выбора дня бот понял: добавляем упражнения
+        await state.update_data(user_id=user.id, action='add_day')
+        await state.set_state(STP.add_exercise)
+
+        kb_empty_days = kb.get_days_selection_buttons(days_empty, 'add_day')
         await message.answer(
             'Привет! Обнаружены дни без упражнений. Вы не закончили настройку тренировочного плана\n'
             'Добавьте упражнения в незаполненные дни',

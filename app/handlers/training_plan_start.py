@@ -355,18 +355,16 @@ async def callback_delete_day(callback: CallbackQuery, state: FSMContext):
             return
 
         training_set = set_info["training_id"]
-        new_result = await rq.update_training_result(session_id)
-        if not new_result:
-            await callback.message.answer("⚠️ Тренировка не найдена. Попробуйте снова.")
-            await callback.answer()
-            return
-        
+        # Сначала удаляем подход, и только потом пересчитываем тоннаж,
+        # иначе в итог попадёт вес уже удаляемого подхода
         deleted = await rq.deleted_set_training(training_set)
         if not deleted:
             await callback.message.answer('⚠️ Подход не найден. Попробуйте снова.')
             await callback.answer()
             return
-        
+
+        await rq.update_training_result(session_id)
+
         # Обновляем отображение записи тренировки
         training = await rq.get_training_by_session(session_id)
         
@@ -522,11 +520,15 @@ async def input_weight(message: Message, state: FSMContext):
     session_id = data.get('session_id')
 
     try:
-        weight = float(message.text)
+        weight = float(message.text.strip().replace(",", "."))
     except ValueError:
         await message.answer(f'⚠️ Введите корректный вес. Например: 45.5.')
         return
-    
+
+    if weight <= 0:
+        await message.answer('⚠️ Вес должен быть больше нуля!')
+        return
+
     training = await rq.add_weight(session_id, exercise_id, weight, user_id, day_id) # Запись повторения
 
     if not training:
@@ -549,6 +551,11 @@ async def input_reps(message: Message, state: FSMContext):
         reps = int(message.text)
     except ValueError:
         await message.answer(f'⚠️ Введите целое число, например: 8.')
+        return
+
+    if reps <= 0:
+        await message.answer('⚠️ Количество повторений должно быть больше нуля!')
+        return
 
     add_reps = await rq.add_reps(training_id, reps)
 
@@ -629,11 +636,13 @@ async def callback_confirm_finish_training(callback: CallbackQuery, state: FSMCo
         saved_training = await rq.save_training_result(user_id, day_id, session_id)
 
         if last_training:
-            progress = saved_training.total_weight - last_training.total_weight
-            if progress > 0:
-                progress = f'<b>+{progress}</b> кг ✅'
+            diff = saved_training.total_weight - last_training.total_weight
+            if diff > 0:
+                progress = f'<b>+{diff}</b> кг ✅'
+            elif diff < 0:
+                progress = f'<b>{diff}</b> кг ❌'
             else:
-                progress = f'<b>{progress}</b> кг ❌'
+                progress = '<b>без изменений</b> ➖'
 
             await callback.message.answer('<b>Тренировка завершена</b> 💪\n\n'
                                         f'На прошлой тренировке вы подняли: <b>{last_training.total_weight}</b> кг.\n'

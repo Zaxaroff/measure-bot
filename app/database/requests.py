@@ -271,6 +271,7 @@ async def get_or_create_active_session(user_id, day_id):
             select(TrainingSession)
             .where(
                 TrainingSession.user_id == user_id,
+                TrainingSession.day_name_id == day_id,
                 TrainingSession.is_active == True
             )
         )
@@ -312,14 +313,14 @@ async def finish_session(session_id):
 async def get_next_set_number(session_id, exercise_id):
     async with async_session() as session:
         result = await session.scalar(
-            select(func.max(Training.id))
+            select(func.max(Training.set_number))
             .where(
                 Training.session_id == session_id,
                 Training.exercise_id == exercise_id,
                 Training.deleted_at.is_(None)
             )
         )
-        return result + 1
+        return (result or 0) + 1
 
 # Функция создания записи Training с весом, без reps (или reps=0)
 async def add_weight(session_id, exercise_id, weight, user_id, day_name_id):
@@ -360,7 +361,7 @@ async def save_training_result(user_id, day_name_id, session_id):
     async with async_session() as session:
         result = await session.execute(
             select(func.sum(Training.weight * Training.reps))
-            .where(Training.session_id == session_id)
+            .where(Training.session_id == session_id, Training.deleted_at.is_(None))
         )
 
         total_weight = result.scalar() or 0
@@ -382,7 +383,11 @@ async def last_training(user_id, day_name_id):
     async with async_session() as session:
         last_result = await session.scalar(
             select(TrainingResult)
-            .where(TrainingResult.user_id == user_id, TrainingResult.day_name_id == day_name_id)
+            .where(
+                TrainingResult.user_id == user_id,
+                TrainingResult.day_name_id == day_name_id,
+                TrainingResult.deleted_at.is_(None)
+            )
             .order_by(desc(TrainingResult.created_at))
         )
 
@@ -536,15 +541,17 @@ async def deleted_set_training(training_id: int) -> bool:
             await session.commit()
             return True
 
-        # Перенумеровываем оставшиеся подходы
-        new_number = 1
-        for s in remaining_sets:
+        # Перенумеровываем оставшиеся подходы отдельно для каждого упражнения,
+        # чтобы номера подходов разных упражнений не перемешивались
+        next_number_by_exercise = {}
+        for s in sorted(remaining_sets, key=lambda x: (x.exercise_id, x.set_number)):
+            new_number = next_number_by_exercise.get(s.exercise_id, 1)
             await session.execute(
                 update(Training)
                 .where(Training.id == s.id)
                 .values(set_number=new_number)
             )
-            new_number += 1
+            next_number_by_exercise[s.exercise_id] = new_number + 1
 
         await session.commit()
         return True
